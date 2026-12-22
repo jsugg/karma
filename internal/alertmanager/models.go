@@ -1,6 +1,7 @@
 package alertmanager
 
 import (
+	"errors"
 	"fmt"
 	"log/slog"
 	"maps"
@@ -21,6 +22,9 @@ import (
 	"github.com/prymitive/karma/internal/uri"
 	"github.com/prymitive/karma/internal/verprobe"
 )
+
+// Upstreams without /metrics (e.g. Grafana's built-in Alertmanager) are re-probed this rarely.
+const metricsMissingRetry = time.Hour
 
 const (
 	labelValueErrorsAlerts   = "alerts"
@@ -58,6 +62,8 @@ type Alertmanager struct {
 	Name             string `json:"name"`
 	lastError        string
 	lastVersionProbe string
+	// set when /metrics answered 404, so the version probe is skipped until metricsMissingRetry passes
+	metricsMissingSince time.Time
 	// CORS credentials
 	CORSCredentials string `json:"corsCredentials"`
 	// fields for storing pulled data
@@ -75,6 +81,10 @@ type Alertmanager struct {
 }
 
 func (am *Alertmanager) probeVersion() string {
+	if !am.metricsMissingSince.IsZero() && time.Since(am.metricsMissingSince) < metricsMissingRetry {
+		return ""
+	}
+
 	url, err := uri.JoinURL(am.URI, "metrics")
 	if err != nil {
 		slog.Error("Failed to join url with /metrics path", slog.Any("error", err), slog.String("uri", am.SanitizedURI()))
@@ -82,11 +92,23 @@ func (am *Alertmanager) probeVersion() string {
 	}
 
 	source, err := am.reader.Read(url, am.HTTPHeaders)
+	if errors.Is(err, uri.ErrNotFound) {
+		if am.metricsMissingSince.IsZero() {
+			slog.Info(
+				"Upstream has no /metrics endpoint, skipping version detection",
+				slog.String("alertmanager", am.Name),
+				slog.Duration("retry", metricsMissingRetry),
+			)
+		}
+		am.metricsMissingSince = time.Now()
+		return ""
+	}
 	if err != nil {
 		slog.Error("Request failed", slog.Any("error", err), slog.String("alertmanager", am.Name), slog.String("uri", am.SanitizedURI()))
 		return ""
 	}
 	defer source.Close()
+	am.metricsMissingSince = time.Time{}
 
 	version, err := verprobe.Detect(source)
 	if err != nil {

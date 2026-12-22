@@ -256,6 +256,32 @@ func TestProbeVersionHTTPError(t *testing.T) {
 	}
 }
 
+func TestProbeVersionSkipsMissingMetricsEndpoint(t *testing.T) {
+	// verifies that a 404 on /metrics is remembered and not re-requested on every pull
+	uri := "http://probe-missing-metrics.localhost"
+	httpmock.RegisterResponder("GET", uri+"/metrics",
+		httpmock.NewStringResponder(404, "404 page not found"))
+
+	am, err := NewAlertmanager("cluster", "probe-missing", uri)
+	if err != nil {
+		t.Fatalf("NewAlertmanager failed: %s", err)
+	}
+	for range 3 {
+		if version := am.probeVersion(); version != "" {
+			t.Errorf("probeVersion() returned %q, expected empty string on 404", version)
+		}
+	}
+	if calls := httpmock.GetCallCountInfo()["GET "+uri+"/metrics"]; calls != 1 {
+		t.Errorf("/metrics requested %d times, expected 1", calls)
+	}
+
+	am.metricsMissingSince = time.Now().Add(-metricsMissingRetry - time.Second)
+	am.probeVersion()
+	if calls := httpmock.GetCallCountInfo()["GET "+uri+"/metrics"]; calls != 2 {
+		t.Errorf("/metrics requested %d times after the retry window, expected 2", calls)
+	}
+}
+
 func TestProbeVersionInvalidMetrics(t *testing.T) {
 	// verifies that probeVersion returns empty string when metrics response contains no version info
 	uri := "http://probe-invalid-metrics.localhost"

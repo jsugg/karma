@@ -1,6 +1,7 @@
 package uri
 
 import (
+	"errors"
 	"fmt"
 	"io"
 	"log/slog"
@@ -8,6 +9,9 @@ import (
 
 	"github.com/klauspost/compress/gzip"
 )
+
+// ErrNotFound is wrapped by Read when the upstream answers 404 Not Found.
+var ErrNotFound = errors.New("not found")
 
 // HTTPURIReader can read data from http:// and https:// URIs
 type HTTPURIReader struct {
@@ -34,6 +38,10 @@ func (r *HTTPURIReader) Read(uri string, headers map[string]string) (io.ReadClos
 	}
 
 	if resp.StatusCode != http.StatusOK {
+		_ = resp.Body.Close()
+		if resp.StatusCode == http.StatusNotFound {
+			return nil, fmt.Errorf("request to %s failed with %s: %w", suri, resp.Status, ErrNotFound)
+		}
 		return nil, fmt.Errorf("request to %s failed with %s", suri, resp.Status)
 	}
 
